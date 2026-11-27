@@ -391,10 +391,10 @@ impl Lower<'_> {
         self.end_guarded(lead, &[]);
 
         let jc = self.cur;
-        self.xchg_barrier(jc);
+        let jc = self.xchg_barrier(jc)?;
         let slot = self.xchg_slot(jc, pair);
         let r = self.s.m.load(jc, slot);
-        self.xchg_barrier(jc);
+        let jc = self.xchg_barrier(jc)?;
         Ok(match guard {
             Some(g) => self.s.m.select(jc, g, r, outside),
             None => r,
