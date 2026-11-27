@@ -2449,12 +2449,25 @@ mod tests {
             E_INVALIDARG
         );
 
-        let before = scheduler().unwrap().lock().next_id;
+        // The scheduler is one for the whole process, and other tests make
+        // queues on it while this one runs, so its `next_id` moves under us.
+        // A capacity no other test uses marks the lane this call must not
+        // leave behind.
+        const CAPACITY: u16 = 0x7e57;
+        let leaked = || {
+            let lanes = scheduler().unwrap().lock();
+            lanes
+                .lanes
+                .values()
+                .filter(|lane| lane.capacity == usize::from(CAPACITY))
+                .count()
+        };
+        assert_eq!(leaked(), 0);
         let create_q: extern "system" fn(*mut c_void, *const QueueDesc, *const Guid, Out) -> HRESULT =
             call(factory(), 0x50);
         let desc = QueueDesc {
             source_type: 0,
-            capacity: 8,
+            capacity: CAPACITY,
             priority: 0,
             name: c"null-out".as_ptr(),
             unknown: 1,
@@ -2463,7 +2476,7 @@ mod tests {
             create_q(factory(), &desc, std::ptr::null(), std::ptr::null_mut()),
             E_INVALIDARG
         );
-        assert_eq!(scheduler().unwrap().lock().next_id, before);
+        assert_eq!(leaked(), 0);
     }
 
     #[test]

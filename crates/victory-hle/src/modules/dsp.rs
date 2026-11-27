@@ -893,7 +893,10 @@ mod tests {
         // The dump captures whatever the stream actually wrote, so this
         // test does not touch VICTORY_GUESS_DSP, which the other test
         // toggles.
-        // SAFETY: no other test reads VICTORY_DUMP_DSP.
+        // SAFETY: the environment is only read and written through std here.
+        // Every activation reads VICTORY_DUMP_DSP, so a stream another test
+        // activates meanwhile is captured into this directory too, under a
+        // number of its own; this test reads only its own stream's files.
         unsafe { std::env::set_var("VICTORY_DUMP_DSP", &dir) };
         let mut base = vec![0u8; 0x10_0000];
         let mut dsp = std::ptr::null_mut();
@@ -921,6 +924,15 @@ mod tests {
         };
         let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
         assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
+        // The capture's number counts every stream the process activated
+        // under the variable, so it is 0 only when no other test's stream
+        // came first.
+        // SAFETY: the stream `XDspActivate` just returned.
+        let n = unsafe { &*stream }
+            .dump
+            .as_ref()
+            .expect("the stream captures")
+            .1;
         let mut output = vec![0f32; 0x800];
         let input = vec![0.5f32; 0x800];
         let command = Command {
@@ -941,11 +953,11 @@ mod tests {
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect()
         };
-        assert_eq!(read_f32("stream0_ir.f32"), ir);
-        let blocks = read_f32("stream0_blocks.f32");
+        assert_eq!(read_f32(&format!("stream{n}_ir.f32")), ir);
+        let blocks = read_f32(&format!("stream{n}_blocks.f32"));
         assert_eq!(&blocks[..2], &[1.0, 0.5]);
         assert_eq!(&blocks[2..], &input[..]);
-        assert_eq!(read_f32("stream0_out.f32"), output);
+        assert_eq!(read_f32(&format!("stream{n}_out.f32")), output);
 
         assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
