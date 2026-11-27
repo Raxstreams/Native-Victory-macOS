@@ -85,7 +85,10 @@ Probes of the platform on this Mac (small test programs, one or two runs each, s
 | VIctory-NVIDIA (the leading Windows fork) | RTX 5070, 1440p output with DLSS Quality | 26–30 fps indoors; a third party measured about 17 fps in the open world on an RTX 4070 |
 | Same project's notes | RX 7900 XTX | The frame went 280 → 124 → 75 → 46–65 ms; at 55 ms the single thread that prepares submissions took 48 ms and the card 41 ms |
 | A replay of the game's own draws | RX 7900 XTX | 18.4 ms of GPU time: the game's work alone fits in a 33 ms frame on a card of that class, with native 64-lane waves |
-| Wine route on a Mac | M4 Pro | 3.1–3.4 fps indoors, 2 fps driving |
+| Wine route on a Mac (Halfwave), with a complete, lit picture, player control and saves | M4 Pro 48 GB, Series X | 3.1–3.4 fps indoors, 2 fps driving. Driving, the GPU is busy only 75–100 ms of a 500 ms frame |
+| Wine route, GPU time of a complete frame, as testers reported it | 20-core Pro chips, Series X | 207 ms of a 334 ms frame (M4 Pro); 342 ms of a 529 ms frame (M5 Pro) |
+| Same | 10-core M5, Series S at 720p | 113 ms of a 369 ms frame |
+| Wine route on a larger GPU | M5 Max 128 GB | 3.4 fps median: no faster than the Pro chips, so that route is not bound by the GPU |
 
 ### 3.3 What the test gate found today
 
@@ -119,7 +122,7 @@ A frame has 33.3 ms. The table says where it goes and where it has to go. Each "
 Three conclusions follow.
 
 1. **The CPU side is an architecture problem, not a tuning problem.** Tuning the current design gets from 1 fps to perhaps 5. Reaching 30 needs what the Windows forks converged on, plus one thing they cannot do: descriptors resolved only when used, recording on many threads, one ordered submission thread, and encoding in parallel (their single preparing thread is their wall at 48 ms).
-2. **The GPU side is the real unknown.** Encoding is nearly free; forced sequencing and the translated shaders' overheads are what cost, and a complete frame has never been measured. The single 19% reading at 1.3 s a frame would mean a quarter of a second of GPU-busy time per frame, which cannot be reconciled with the 30 ms scaling until the per-pass timing of task 0.3 exists.
+2. **The GPU side is the real unknown.** Encoding is nearly free; forced sequencing and the translated shaders' overheads are what cost, and a complete frame has never been measured on the native route. The single 19% reading at 1.3 s a frame would mean a quarter of a second of GPU-busy time per frame, which cannot be reconciled with the 30 ms scaling until the per-pass timing of task 0.3 exists. The Wine route's figures in section 3.2 are the best outside evidence: scaled by GPU size alone, a complete Series X frame would cost this GPU about 45–75 ms, over budget, and a Series S frame at 720p about 14–25 ms. That is an estimate from other people's runs through a different translation layer, but it points at the smaller profile with upscaling as the likely way to 30.
 3. **Rosetta is a tax of 1.2–1.7× on host code, not the cause.** It becomes the wall only after the first two are dealt with. That is when to decide about it, with numbers.
 
 ## 5. Decisions the plan rests on
@@ -142,6 +145,25 @@ Each is my recommendation. Section 10 lists the ones that are yours.
 
 **D8. Choose the console profile in Phase 0.** Series S or Series X changes every measurement, and the freeze reported upstream (#456) is on Series X. The choice is made on data from task 0.3 and then held fixed.
 
+## 5a. Is this the right repo to start from?
+
+**Yes, for this goal, with one test that could change the answer.**
+
+There are two real starting points. Starting from nothing is not one: both share the same loader lineage, system-call layer and shader translator, and what is unique to this repo (the loader under Rosetta, the macOS system calls, the Metal backend, game memory shared with the GPU) is exactly what a restart would have to write again.
+
+| | This repo (native) | The Wine route (Halfwave, on Apple's D3DMetal) |
+|---|---|---|
+| Today | About 1 fps, incomplete picture, does not stay up on this Mac | 2–5 fps on Pro-class Macs, lit world, player control, saves, 25-minute sessions |
+| Rendering fixes from the Windows forks | Redone by hand: the Metal host is separate code | Inherited: same host code |
+| What bounds a frame | Our own host design, which we can change | 130–400 ms a frame outside the GPU on Pro-class Macs, and an M5 Max was no faster than an M4 Pro |
+| Layers we cannot change | Rosetta | Rosetta, Wine and D3DMetal (closed). Under Rosetta that route has to turn write tracking off and copy game memory whole |
+| The same host code with none of those layers | — | About 33 ms of CPU a frame on the fastest desktop processors, by the Windows forks' own account |
+| A way off Rosetta | The recompile, or a native renderer process | None |
+
+If the goal were something playable at 10 fps as soon as possible, I would switch to the Wine route today. For more than 30 fps it has a ceiling I do not think it can break: its CPU cost is already at the whole frame budget on native Windows, and every layer between it and Metal adds to that and belongs to someone else. The native route is far behind and carries more work, but its costs are ours to remove.
+
+**The test.** Task 0.10 runs Halfwave on this Mac. If its time outside the GPU is under about 60 ms a frame here, I am wrong and we switch. If it is 130 ms or more, as on the smaller Macs, the choice stands. Either way the run pays for itself: it measures a complete frame on this GPU and can produce the save Scene B needs.
+
 ## 6. The phases
 
 Sizes: **S** is one focused work session for one worker, **M** is several, **L** is a multi-day piece with review, **XL** is weeks. All code sources named are GPL-3.0 and verified to exist.
@@ -159,6 +181,8 @@ Sizes: **S** is one focused work session for one worker, **M** is several, **L**
 | 0.7 | **Frame recorder and replayer.** Capture a few world frames with the memory they read; replay them without the game; CPU time per phase, GPU time per pass, image comparison between two builds | L | Start from j1503/Mangrove (`native/record.rs`, `replay.rs`). It is 387 commits from upstream and captures at the host's command level, so it needs real porting, and it cannot see anything upstream of that level: patched game stores, DirectStorage writes, write faults, crossings and lock waits are measured live only. Its capture format will not survive task 2.1; a capture at the level of the game's own calls replaces it then. Captures are game data and stay outside the repo |
 | 0.8 | **The fork's gate.** One script: Metal tests ten times, shader corpus sweep with no regressions, replay image comparison, a ten-minute live run, frame-time thresholds | M | Replaces trust in upstream's Windows-only CI |
 | 0.9 | **The game's own time.** Time the game's main and render threads' path through a frame, outside host calls. Also try telling the game it has 8 cores (today it is told 36), and check which cores macOS gives the threads that matter: thread priority and affinity requests are ignored today | M | The first kill criterion (section 9). Summed CPU time would mislead, because the game's job threads spin |
+
+| 0.10 | **Run the Wine route on this Mac as a measuring instrument.** Build Halfwave (the leading Mac Wine fork) and read its frame split in the same scene | M | It answers three things: whether this repo is the right base (section 5a), what a complete frame costs on this GPU, and it can produce the free-roam save Scene B needs. Needs Apple's Game Porting Toolkit, which you download |
 
 **Gate 0:** ten minutes in the world without a GPU error, three runs of three; one command prints the frame's CPU and GPU breakdown for Scene A, repeatable within ±5%; a written estimate of a complete frame's GPU time on the chosen profile, with the section 9 check applied.
 
@@ -277,6 +301,7 @@ Separately from speed, Rosetta's end after macOS 27 means the fork eventually ne
 4. **Pinning this Mac to macOS 27** (D7).
 5. **May workers look at rendered frames on this Mac** to judge whether the picture is right? Upstream's own instructions have agents read image dumps, but a frame is game content, so I want your word before any worker does. Without it, picture checks are yours alone and correctness work is slower.
 6. **How many workers at once.** The plan can use four in Phase 0 and four to six in Phases 1 and 2.
+7. **The Wine-route comparison (task 0.10, section 5a):** it needs you to download Apple's Game Porting Toolkit (a free Apple account works). Do you want it run before anything else?
 
 ## Appendix A. Code and ideas to borrow
 
